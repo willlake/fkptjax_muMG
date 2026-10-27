@@ -69,7 +69,10 @@ term for term:
     and the fixed-pivot (``eftde_k2_pivot``, default ``k=0.1``) scale-independent
     proxy used for effectively-scale-independent parameter points.  Missing
     grids are an error (since 2026-10-22; they used to fall back to GR
-    silently, see ``MGConstants.__post_init__``).
+    silently, see ``MGConstants.__post_init__``).  The pole guard of
+    ``ode.ModelDerivatives`` (2026-10-27) is mirrored as a NaN, since traced
+    code cannot raise: mu is NaN at ``EFTDE_K_SQUEEZED < k <= k_pole_max``,
+    the largest sqrt(-D0 / N3) over the sampled grid (D0 N3 < 0, N5 != N3).
 
 ``'binning'``
     PHENOM/binning: four binned ``mu_i``, in two redshift bins x two k bins
@@ -126,6 +129,9 @@ KINDS = (LCDM, HS, NDGP, MU_OMDE, BZ, BINNING, BZ_MASS, EFT_DE,
 
 # c / H0 in Mpc/h, matching ode.ModelDerivatives.invH0.
 INV_H0 = 2997.92458
+
+# The EFT_DE pole guard's squeezed limit in h/Mpc, matching ode.ModelDerivatives._EFTDE_K_SQUEEZED.
+EFTDE_K_SQUEEZED = 1e-7
 
 
 @dataclasses.dataclass(frozen=True)
@@ -515,9 +521,18 @@ def _mu_eft_de(eta, k, P):
         den_safe = jnp.where(den == 0.0, 1.0, den)
         return jnp.where(n5 == n3, 1.0, jnp.where(den == 0.0, jnp.inf, (d0 + n5 * k2) / den_safe))
 
+    # the pole guard, mirroring ModelDerivatives._eftde_check_pole: NaN at EFTDE_K_SQUEEZED < k <= k_pole_max,
+    # where an ODE at k would integrate through the pole; compared in k^2, so no sqrt (and no gradient) enters
+    n3_safe = jnp.where(P.eftde_n3_grid == 0.0, 1.0, P.eftde_n3_grid)
+    k2_pole_max = jnp.max(jnp.where((P.eftde_d0_grid * P.eftde_n3_grid < 0.0) & (P.eftde_n5_grid != P.eftde_n3_grid),
+                                    -P.eftde_d0_grid / n3_safe, 0.0))
+
+    def guarded(mu, k2):
+        return jnp.where((k2 > EFTDE_K_SQUEEZED ** 2) & (k2 <= k2_pole_max), jnp.nan, mu)
+
     if P.eftde_scale_dependent:
-        return h1 * ratio(k * k)
-    return h1 * ratio(P.eftde_k2_pivot) + jnp.zeros_like(k)
+        return guarded(h1 * ratio(k * k), k * k)
+    return guarded(h1 * ratio(P.eftde_k2_pivot), P.eftde_k2_pivot) + jnp.zeros_like(k)
 
 
 def _growth_index_mu(eta, P):

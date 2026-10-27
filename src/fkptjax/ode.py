@@ -63,7 +63,17 @@ class ModelDerivatives:
     _EFTDE_K_MAX = 0.3
     _EFTDE_K_PIVOT = 0.1
     _EFTDE_SCALE_TOL = 0.03
-     
+    # The pole guard (2026-10-27): mu = h1 (D0 + N5 k^2) / (D0 + N3 k^2) has a pole at k^2 = -D0 / N3 wherever
+    # D0 N3 < 0 and N5 != N3. eftde_k_pole_max is its largest scale over eta >= _EFTDE_POLE_ETA_MIN, the range
+    # of the gate's k_pole_max criterion (cosmoprimo.emulators.mochiclass QS_A_MIN) and of the source tables
+    # (xnow - 0.2); mu is never evaluated at _EFTDE_K_SQUEEZED < k <= eftde_k_pole_max, where an ODE would
+    # integrate through the pole (RuntimeError, which the table builders' callers turn into NaN tables).
+    # k <= _EFTDE_K_SQUEEZED is the squeezed limit of kernel_constants (k = p = KMIN = 1e-8, |k +- p| =
+    # sqrt(2) KMIN): there the pole sits within N3 k^2 ~ 1e-16 of the m_QS^2 crossing, and moves the kernel
+    # constants by <= 8e-7 against mu = h1 on 120 accepted scale-dependent models with a crossing in range.
+    _EFTDE_POLE_ETA_MIN = -3.912023 - 0.2
+    _EFTDE_K_SQUEEZED = 1e-7
+
     def __init__(
         self,
         om: float,
@@ -281,6 +291,7 @@ class ModelDerivatives:
         # still makes the effective Poisson source scale-dependent.
         self.is_EFTDE_scale_dependent = self._infer_is_EFTDE_scale_dependent()
         self.is_MG_scale_dependent = self._infer_is_MG_scale_dependent()
+        self.eftde_k_pole_max = self._infer_eftde_k_pole_max()
 
     def _infer_is_MG_scale_dependent(self) -> bool:
         """Return whether the model's MG modification depends explicitly on k.
@@ -376,6 +387,40 @@ class ModelDerivatives:
 
         normalization = np.maximum(np.abs(mu_pivot), 1.0e-12)
         return bool(np.any(np.abs(mu_k - mu_pivot) / normalization > self._EFTDE_SCALE_TOL))
+
+    def _infer_eftde_k_pole_max(self) -> float:
+        """The largest pole scale of the EFT_DE source [h/Mpc]: the maximum of sqrt(-D0 / N3) over 512 eta in
+        [_EFTDE_POLE_ETA_MIN, 0] where D0 N3 < 0 and N5 != N3 (where N5 == N3 the pole cancels); 0 without a
+        pole (and for any other model), inf if the source is not finite there. Where cs2num = N3 > 0 this is
+        the gate's k_pole_max on the same range; where N3 < 0 the gate has inf and the expression no pole."""
+        model = str(getattr(self, "model", "")).strip().upper()
+        variant = str(getattr(self, "mg_variant", "")).strip().lower()
+        if model != "HDKI" or variant not in ("eft_de", "eftde") or not self._eftde_has_source():
+            return 0.0
+        _, D0, N3, N5 = self._eftde_coefficients_on(np.linspace(self._EFTDE_POLE_ETA_MIN, 0.0, 512))
+        if not all(np.all(np.isfinite(c)) for c in (D0, N3, N5)):
+            return np.inf
+        with np.errstate(divide="ignore", invalid="ignore"):
+            k2_pole = np.where((D0 * N3 < 0.0) & (N5 != N3), -D0 / N3, 0.0)
+        return float(np.sqrt(np.max(k2_pole)))
+
+    def _eftde_check_pole(self, k2):
+        """The pole guard: RuntimeError if mu is asked for at _EFTDE_K_SQUEEZED < k <= eftde_k_pole_max."""
+        k_pole_max = self.eftde_k_pole_max
+        if k_pole_max > 0.0:
+            if isinstance(k2, float):       # the ODEs' scalar k (np.float64 included): no array on the hot path
+                hit = self._EFTDE_K_SQUEEZED**2 < k2 <= k_pole_max**2
+            else:
+                k2 = np.asarray(k2, dtype=float)
+                mask = (k2 > self._EFTDE_K_SQUEEZED**2) & (k2 <= k_pole_max**2)
+                hit = bool(np.any(mask))
+                k2 = np.min(k2[mask]) if hit else k2
+            if hit:
+                raise RuntimeError(
+                    f"HDKI/EFT_DE: mu requested at k = {np.sqrt(k2):.3g} h/Mpc, below the pole scale of the "
+                    f"quasi-static source, k_pole_max = {k_pole_max:.3g} h/Mpc (D0 + N3 k^2 = 0 at some eta >= "
+                    f"{self._EFTDE_POLE_ETA_MIN:.3f}): an ODE at this k would integrate through the pole. Only the "
+                    f"squeezed limit k <= {self._EFTDE_K_SQUEEZED:g} h/Mpc is exempt.")
 
     _EFTDE_SOURCE_NAMES = ('eftde_h1_interp', 'eftde_d0_interp', 'eftde_n3_interp', 'eftde_n5_interp')
 
@@ -578,12 +623,14 @@ class ModelDerivatives:
                     raise ValueError("HDKI/EFT_DE: the quasi-static source is missing (no silent GR fallback)")
                 h1, D0, N3, N5 = self._eftde_coefficients(eta)
                 if self.is_EFTDE_scale_dependent:
+                    self._eftde_check_pole(k2)
                     return self._eftde_mu(h1, D0, N3, N5, k2)
 
                 # The model is effectively scale-independent over DESI scales.
                 # Use the exact EFTDE source at the representative DESI scale,
                 # rather than its k -> 0 or k -> infinity limit.
                 k2_pivot = self._EFTDE_K_PIVOT**2
+                self._eftde_check_pole(k2_pivot)
                 return self._eftde_mu(h1, D0, N3, N5, k2_pivot)
 
             raise ValueError(

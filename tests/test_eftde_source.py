@@ -1,7 +1,8 @@
 """The HDKI/EFT_DE quasi-static source (2026-10-22): the finite coefficients (h1, D0, N3, N5) in the numpy and jax
 paths, their equivalence with the legacy h1/h3/h5 inputs, the analytic no-slip / GR branch, the refusal of a missing
-source (issue_eftde_full_kernels.md: it used to fall back to GR silently), and the eager full-kernel branch handing
-the sampled source to mg_jax."""
+source (issue_eftde_full_kernels.md: it used to fall back to GR silently), the eager full-kernel branch handing
+the sampled source to mg_jax, and the pole guard (2026-10-27): mu is never evaluated between the squeezed limit and
+the source's largest pole scale."""
 import numpy as np
 import pytest
 import jax
@@ -10,7 +11,7 @@ import jax.numpy as jnp
 jax.config.update('jax_enable_x64', True)
 
 from fkptjax import mg_jax
-from fkptjax.ode import ModelDerivatives, eftde_source_from_h
+from fkptjax.ode import DP, ModelDerivatives, ODESolver, eftde_source_from_h, kernel_constants
 
 ETA = np.linspace(-4.2, 0.0, 64)
 A = np.exp(ETA)
@@ -43,16 +44,92 @@ def test_finite_coefficients_reproduce_the_h_form():
 def test_finite_form_is_regular_through_the_crossing():
     """D0 through zero (where h3 = N3 / D0, h5 = N5 / D0 have their pole): mu stays finite and equals
     h1 N5 / N3 at the crossing for every k; below the crossing the pole of the expression sits at
-    k^2 = -D0 / N3 and is left non-finite rather than regularised."""
+    k^2 = -D0 / N3 and is left non-finite rather than regularised. The expression itself: mu_mg refuses every
+    k here (the pole guard, see test_pole_guard_*)."""
     d0 = lambda eta: eta + 2.0                      # zero at eta = -2
     d = _derivs(eftde_h1_interp=lambda eta: 1.1, eftde_d0_interp=d0,
                 eftde_n3_interp=lambda eta: 0.5, eftde_n5_interp=lambda eta: 0.8)
-    d.is_EFTDE_scale_dependent = True
-    assert np.allclose(d.mu_mg(-2.0, KS), 1.1 * 0.8 / 0.5)
-    assert np.all(np.isfinite(d.mu_mg(-1.0, KS)))
+    mu = lambda eta, k: d._eftde_mu(*d._eftde_coefficients(eta), np.square(k))
+    assert np.allclose(mu(-2.0, KS), 1.1 * 0.8 / 0.5)
+    assert np.all(np.isfinite(mu(-1.0, KS)))
     k_pole = np.sqrt(-d0(-2.5) / 0.5)
-    mu = d.mu_mg(-2.5, np.array([k_pole]))
-    assert not np.isfinite(mu).all()
+    assert not np.isfinite(mu(-2.5, np.array([k_pole]))).all()
+    assert d.eftde_k_pole_max == pytest.approx(np.sqrt(-d0(ModelDerivatives._EFTDE_POLE_ETA_MIN) / 0.5), rel=1e-12)
+    with pytest.raises(RuntimeError, match='pole'):
+        d.mu_mg(-1.0, KS)
+
+
+# A source of the kind the gate admits: m_QS^2 < 0 before eta = -0.5 (z = 0.65), with a pole that sweeps down from
+# k_pole_max = sqrt(5e-6 (4.112 - 0.5)) = 4.25e-3 h/Mpc at the start of the range to 0 at the crossing.
+POLE = dict(eftde_h1_interp=lambda eta: 1.05, eftde_d0_interp=lambda eta: 5e-6 * (eta + 0.5),
+            eftde_n3_interp=lambda eta: 1.0, eftde_n5_interp=lambda eta: 1.3)
+POLE_KMAX = np.sqrt(-5e-6 * (ModelDerivatives._EFTDE_POLE_ETA_MIN + 0.5))
+
+
+def test_pole_guard_numpy():
+    """mu_mg raises at _EFTDE_K_SQUEEZED < k <= k_pole_max, at every eta (the pole scale is a property of the source
+    over the whole range), in both branches; the squeezed limit, k above the pole and no-slip pass."""
+    d = _derivs(**POLE)
+    assert d.eftde_k_pole_max == pytest.approx(POLE_KMAX, rel=1e-12)
+    d.is_EFTDE_scale_dependent = True
+    for eta in (-3.0, -0.5, 0.0):
+        for k in (2e-4, 1e-3, 0.99 * POLE_KMAX):
+            with pytest.raises(RuntimeError, match='pole'):
+                d.mu_mg(eta, k)
+        with pytest.raises(RuntimeError, match='pole'):
+            d.mu_mg(eta, np.array([1e-8, 1e-3, 0.1]))      # one offending k in the vector is enough
+        assert np.all(np.isfinite(d.mu_mg(eta, np.array([1e-8, np.sqrt(2.0) * 1e-8, 1e-7, 1.01 * POLE_KMAX, 0.1]))))
+    # the pivot branch evaluates k = 0.1 only: refused only if the pole reaches it
+    d.is_EFTDE_scale_dependent = False
+    assert np.all(np.isfinite(d.mu_mg(-1.0, KS)))
+    far = _derivs(eftde_h1_interp=lambda eta: 1.1, eftde_d0_interp=lambda eta: eta + 2.0,
+                  eftde_n3_interp=lambda eta: 0.5, eftde_n5_interp=lambda eta: 0.8)     # k_pole_max = 2.06
+    far.is_EFTDE_scale_dependent = False
+    with pytest.raises(RuntimeError, match='pole'):
+        far.mu_mg(-1.0, KS)
+    # no-slip: N5 IS N3, the pole cancels, no guard
+    ns = _derivs(**dict(POLE, eftde_n5_interp=POLE['eftde_n3_interp']))
+    ns.is_EFTDE_scale_dependent = True
+    assert ns.eftde_k_pole_max == 0.0
+    assert np.all(ns.mu_mg(-1.0, KS) == 1.05)
+    # other models carry the attribute, 0
+    assert ModelDerivatives(om=OM, ol=1 - OM, model='LCDM').eftde_k_pole_max == 0.0
+
+
+def test_pole_guard_in_the_odes():
+    """The production squeezed-limit kernel constants (k = p = 1e-8) still run through the crossing; the growth ODE
+    at finite k (growth_source='ode') is refused at once instead of integrating through the pole."""
+    d = _derivs(**POLE)
+    d.is_EFTDE_scale_dependent = True
+    solver = ODESolver(zout=0.3, xnow=-3.912023)                   # the crossing (z = 0.65) inside the range
+    assert np.all(np.isfinite(kernel_constants(f0=0.8, derivs=d, solver=solver)))
+    with pytest.raises(RuntimeError, match='pole'):
+        DP(np.array([1e-3, 0.1]), d, solver)
+    assert np.all(np.isfinite(DP(np.array([5e-3, 0.1]), d, solver)))
+
+
+def test_pole_guard_jax():
+    """mg_jax mirrors the guard as NaN on the sampled grids, at the same k as the numpy path."""
+    assert mg_jax.EFTDE_K_SQUEEZED == ModelDerivatives._EFTDE_K_SQUEEZED
+    d = _derivs(**POLE)
+    d.is_EFTDE_scale_dependent = True
+    P = mg_jax.pack_constants_jnp(om=OM, ol=1 - OM, kind=mg_jax.EFT_DE,
+                                  **d.eftde_grids(np.linspace(ModelDerivatives._EFTDE_POLE_ETA_MIN, 0.0, 512)))
+    mu_jax = jax.jit(lambda eta, k: mg_jax.mu(eta, k, P))
+    ks = np.array([1e-8, 1e-7, 2e-4, 1e-3, 0.99 * POLE_KMAX, 1.01 * POLE_KMAX, 0.1])
+    for eta in (-3.0, -0.5, 0.0):
+        out = np.asarray(mu_jax(eta, jnp.asarray(ks)))
+        for k, value in zip(ks, out):
+            try:
+                expected = float(d.mu_mg(eta, k))
+            except RuntimeError:
+                assert np.isnan(value), (eta, k)
+            else:
+                assert np.isfinite(value) and value == pytest.approx(expected, rel=1e-6), (eta, k)
+    d.is_EFTDE_scale_dependent = False
+    P_pivot = mg_jax.pack_constants_jnp(om=OM, ol=1 - OM, kind=mg_jax.EFT_DE,
+                                        **d.eftde_grids(np.linspace(ModelDerivatives._EFTDE_POLE_ETA_MIN, 0.0, 512)))
+    assert np.all(np.isfinite(np.asarray(mg_jax.mu(-1.0, jnp.asarray(KS), P_pivot))))
 
 
 def test_noslip_and_gr_take_the_analytic_branch():
