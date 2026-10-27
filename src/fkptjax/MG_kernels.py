@@ -414,67 +414,28 @@ def D2_D3_fused_grid_raw(x, k, p, P, xnow, xstop, solver='adaptive', n_steps=_N_
 
 
 # ---------------------------------------------------------------------------
-# Fully combined I1udd1-family (Q/N/R orderings) + P13-loop (D2/D3) grid --
-# ONE vmap/diffrax dispatch instead of two separate ones (A_B_grid's merged
-# Q/N/R call, and D2_D3_fused_grid). secondOrderAB (8-state) and thirdOrder
-# (10-state) are genuinely different ODEs, so this pads the 8-state system
-# to 10 (two unused, zero-driven dummy states) and selects the right
-# RHS/initial-condition pair per point via jnp.where on a "mode" flag (both
-# branches are evaluated for every point under vmap/jit -- there is no
-# actual control-flow branching -- so this trades some wasted per-step FLOPs
-# for one fewer top-level dispatch; validated (2026-09-02) this trade is a
-# net win here since dispatch overhead, not FLOPs, dominates the cost).
+# I1udd1-family (Q/N/R orderings) + P13-loop (D2/D3) grid, in two vmaps:
+# secondOrderAB (8-state) on the Q-loop triples and thirdOrder (10-state) on
+# the R-loop triples. These were once merged into one vmap, padding each
+# point's unused system with zero momenta and selecting by jnp.where; the
+# discarded branch then evaluated 0/0, which left values and forward-mode
+# derivatives intact but made every reverse-mode gradient NaN.
 # ---------------------------------------------------------------------------
-
-def _combined_rhs(eta, y, kf, k1, k2, x, k, p, mode, P):
-    y8 = y[:8]
-    rhs8 = secondOrderAB(eta, y8, kf, k1, k2, P)
-    rhs_A_padded = jnp.concatenate([rhs8, jnp.zeros(2, dtype=y.dtype)])
-    rhs_D3 = bj.thirdOrder(eta, y, x, k, p, P)
-    return jnp.where(mode < 0.5, rhs_A_padded, rhs_D3)
-
-
-def _combined_y0(x, k, p, mode, xnow):
-    e0 = jnp.exp(xnow)
-    e2 = jnp.exp(2.0 * xnow)
-    e3 = jnp.exp(3.0 * xnow)
-    D2plusi = 3.0 * e2 / 7.0
-    dD2plusi = 6.0 * e2 / 7.0
-    y0_A = jnp.stack([e0, e0, e0, e0, D2plusi, dD2plusi, D2plusi, dD2plusi, 0.0 * e0, 0.0 * e0])
-
-    one_m_x2 = 1.0 - x * x
-    pk = p / k
-    ang = 1.0 / (1.0 + pk * pk + 2.0 * pk * x) + 1.0 / (1.0 + pk * pk - 2.0 * pk * x)
-    D2i = 3.0 * e2 / 7.0 * one_m_x2
-    dD2i = 6.0 * e2 / 7.0 * one_m_x2
-    D3i = (5.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang
-    dD3i = (15.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang
-    y0_D3 = jnp.stack([e0, e0, e0, e0, D2i, dD2i, D2i, dD2i, D3i, dD3i])
-
-    return jnp.where(mode < 0.5, y0_A, y0_D3)
-
-
-def _solve_combined(kf, k1, k2, x, k, p, mode, P, xnow, xstop, solver, n_steps, rtol, atol):
-    y0 = _combined_y0(x, k, p, mode, xnow)
-    rhs = lambda t, y: _combined_rhs(t, y, kf, k1, k2, x, k, p, mode, P)  # noqa: E731
-    return _run_solver(rhs, y0, xnow, xstop, solver, n_steps, rtol, atol)
-
 
 @partial(jax.jit, static_argnames=('solver', 'n_steps', 'rtol', 'atol'))
 def I1udd1_and_P13_grid(k_ext_q, q_loop_Q, kminus_Q, x_r, k_r, p_r, P, xnow, xstop, f0,
                          solver='adaptive', n_steps=_N_STEPS, rtol=_RTOL, atol=_ATOL):
     """Everything ``kfuncs_to_tables.py``'s full-kernel path needs from this
-    module, in ONE combined ODE batch: the I1udd1-family's three orderings
+    module, in one jitted call: the I1udd1-family's three orderings
     (Q/N/R, ``A_B_grid``'s formula, on the {k_ext_q, q_loop_Q, kminus_Q}
     Q-loop triple) AND the P13-loop's fused D2/D3 kernel
     (``D2_D3_fused_grid``'s formula, on the {x_r, k_r, p_r} R-loop triple).
 
-    Verified (2026-09-02) to reproduce calling ``A_B_grid`` three times (for
-    the Q/N/R orderings) and ``D2_D3_fused_grid`` once separately, to
-    ~1e-10, for both a scale-independent (HDKI/mu_OmDE) and a
-    scale-dependent (Hu-Sawicki f(R)) model, at ~1.8-2x the speed on GPU.
+    Reproduces calling ``A_B_grid`` three times (for the Q/N/R orderings) and
+    ``D2_D3_fused_grid`` once separately; the two systems run as separate
+    vmaps (no zero-momentum padding) so reverse-mode gradients are finite.
 
-    ``@jax.jit``: an additional ~2.6x on top of that (measured at production
+    ``@jax.jit``: ~2.6x faster (measured at production
     resolution) once ``P`` (an ``mg_jax.MGConstants``) could be jit-traced
     directly, made possible by its pytree registration in mg_jax.py --
     ``kind``/``scale_bins``/``eftde_scale_dependent`` are static aux data
@@ -507,28 +468,17 @@ def I1udd1_and_P13_grid(k_ext_q, q_loop_Q, kminus_Q, x_r, k_r, p_r, P, xnow, xst
 
     flat = lambda a: a.reshape(-1)  # noqa: E731
     npts_Q = kf_Q_b.size
-    npts_R = x_r_b.size
-    zeros_Q3 = jnp.zeros(3 * npts_Q, dtype=jnp.float64)
-    zeros_R = jnp.zeros(npts_R, dtype=jnp.float64)
-    ones_R = jnp.ones(npts_R, dtype=jnp.float64)
 
     kf_qnr = jnp.concatenate([flat(kf_Q_b), flat(q_Q_b), flat(kminus_Q_b)])
     k1_qnr = jnp.concatenate([flat(q_Q_b), flat(kf_Q_b), flat(kf_Q_b)])
     k2_qnr = jnp.concatenate([flat(kminus_Q_b), flat(kminus_Q_b), flat(q_Q_b)])
 
-    kf_all = jnp.concatenate([kf_qnr, flat(k_r_b)])
-    k1_all = jnp.concatenate([k1_qnr, zeros_R])
-    k2_all = jnp.concatenate([k2_qnr, zeros_R])
-    x_all = jnp.concatenate([zeros_Q3, flat(x_r_b)])
-    k_all = jnp.concatenate([zeros_Q3, flat(k_r_b)])
-    p_all = jnp.concatenate([zeros_Q3, flat(p_r_b)])
-    mode_all = jnp.concatenate([zeros_Q3, ones_R])
-
-    solve = jax.vmap(
-        lambda kf_, k1_, k2_, x_, k_, p_, m_: _solve_combined(
-            kf_, k1_, k2_, x_, k_, p_, m_, P, xnow, xstop, solver, n_steps, rtol, atol)
-    )
-    Y = solve(kf_all, k1_all, k2_all, x_all, k_all, p_all, mode_all)
+    solve_AB = jax.vmap(
+        lambda kf_, k1_, k2_: _solve_AB(kf_, k1_, k2_, P, xnow, xstop, solver, n_steps, rtol, atol))
+    solve_D3 = jax.vmap(
+        lambda x_, k_, p_: _solve_D3(x_, k_, p_, P, xnow, xstop, solver, n_steps, rtol, atol))
+    Y = solve_AB(kf_qnr, k1_qnr, k2_qnr)
+    Y_R = solve_D3(flat(x_r_b), flat(k_r_b), flat(p_r_b))
 
     def _AB(Yb, shape):
         Dk1, dDk1, Dk2, dDk2, DA, dDA, DB, dDB = (Yb[:, i] for i in range(8))
@@ -545,7 +495,6 @@ def I1udd1_and_P13_grid(k_ext_q, q_loop_Q, kminus_Q, x_r, k_r, p_r, P, xnow, xst
     A_N, B_N, ApOverf0_N, BpOverf0_N = _AB(Y[npts_Q:2 * npts_Q], shape_Q)
     A_RQ, B_RQ, ApOverf0_RQ, BpOverf0_RQ = _AB(Y[2 * npts_Q:3 * npts_Q], shape_Q)
 
-    Y_R = Y[3 * npts_Q:]
     Dk, dDk, Dp, dDp, D2p, dD2p, D2m, dD2m, D3, dD3 = (Y_R[:, i] for i in range(10))
     Cr = (3.0 / 7.0) * Dk * Dp
     Cpr = (3.0 / 7.0) * (dDk * Dp + Dk * dDp)
