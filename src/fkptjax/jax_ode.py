@@ -130,8 +130,8 @@ def kernel_constants_jax(f0, P, xnow, xstop, KMIN=1e-8, x=0.0, rtol=_RTOL, atol=
         e1, e1, e1, e1,                                  # Dk, Dk', Dp, Dp'
         3.0 * e2 / 7.0 * one_m_x2, 6.0 * e2 / 7.0 * one_m_x2,   # D2+, D2+'
         3.0 * e2 / 7.0 * one_m_x2, 6.0 * e2 / 7.0 * one_m_x2,   # D2-, D2-'
-        (5.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang,          # D3
-        (15.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang,         # D3'
+        (5.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang,          # D3
+        (15.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang,         # D3'
     ], dtype=jnp.float64)
 
     def rhs(t, y, args):

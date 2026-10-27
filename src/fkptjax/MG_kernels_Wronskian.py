@@ -402,8 +402,8 @@ def D3_fused_grid(x, k, p, P, xnow, xstop, f0, solver='wronskian',
     e3 = jnp.exp(3.0 * xnow)
     pk = p_f / k_f
     ang = 1.0 / (1.0 + pk * pk + 2.0 * pk * x_f) + 1.0 / (1.0 + pk * pk - 2.0 * pk * x_f)
-    D3i = (5.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang
-    dD3i = (15.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang
+    D3i = (5.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang
+    dD3i = (15.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang
     c0_3 = Minv[0, 0] * D3i + Minv[0, 1] * dD3i
     c1_3 = Minv[1, 0] * D3i + Minv[1, 1] * dD3i
 

@@ -307,8 +307,8 @@ def _solve_D3(x, k, p, P, xnow, xstop, solver, n_steps, rtol, atol):
         e1, e1, e1, e1,
         3.0 * e2 / 7.0 * one_m_x2, 6.0 * e2 / 7.0 * one_m_x2,
         3.0 * e2 / 7.0 * one_m_x2, 6.0 * e2 / 7.0 * one_m_x2,
-        (5.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang,
-        (15.0 / 63.0) * e3 * one_m_x2 * one_m_x2 * ang,
+        (5.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang,
+        (15.0 / 21.0) * e3 * one_m_x2 * one_m_x2 * ang,
     ])
     rhs = lambda t, y: bj.thirdOrder(t, y, x, k, p, P)  # noqa: E731
     return _run_solver(rhs, y0, xnow, xstop, solver, n_steps, rtol, atol)

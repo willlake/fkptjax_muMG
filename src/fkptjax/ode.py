@@ -1464,18 +1464,18 @@ def D3v2(x: float, k: float, p: float, derivs: ModelDerivatives, solver: ODESolv
     Initial conditions at xnow for ΛCDM EdS universe:
     - First-order: Dₖ = Dₚ = exp(xnow), Dₖ' = Dₚ' = exp(xnow)
     - Second-order: D₂± = (3/7)exp(2*xnow)(1-x²), D₂±' = (6/7)exp(2*xnow)(1-x²)
-    - Third-order: D₃ = (5/63)exp(3*xnow)(1-x²)² [sum over ±],
-                   D₃' = (15/63)exp(3*xnow)(1-x²)² [sum over ±]
+    - Third-order: D₃ = (5/21)exp(3*xnow)(1-x²)² [sum over ±],
+                   D₃' = (15/21)exp(3*xnow)(1-x²)² [sum over ±]
     """
     y0 = np.empty(10)
     y0[:4] = np.exp(solver.xnow)
     y0[4:8] = 3.0 * np.exp(2.0 * solver.xnow) / 7.0 * (1.0 - np.square(x))
     y0[5:8:2] *= 2.0
-    y0[8] = (5.0 / (7.0 * 9.0)) * np.exp(3.0 * solver.xnow) * np.square(1.0 - np.square(x)) * (
+    y0[8] = (5.0 / 21.0) * np.exp(3.0 * solver.xnow) * np.square(1.0 - np.square(x)) * (
         1.0 / (1.0 + np.square(p / k) + 2.0 * (p / k) * x)
         + 1.0 / (1.0 + np.square(p / k) - 2.0 * (p / k) * x)
     )
-    y0[9] = (15.0 / (7.0 * 9.0)) * np.exp(3.0 * solver.xnow) * np.square(1.0 - np.square(x)) * (
+    y0[9] = (15.0 / 21.0) * np.exp(3.0 * solver.xnow) * np.square(1.0 - np.square(x)) * (
         1.0 / (1.0 + np.square(p / k) + 2.0 * (p / k) * x)
         + 1.0 / (1.0 + np.square(p / k) - 2.0 * (p / k) * x)
     )
