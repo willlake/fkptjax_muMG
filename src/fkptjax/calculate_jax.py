@@ -185,6 +185,34 @@ def eval_cubic_spline_jax(ya: Array, y2a: Array, x_shape: Tuple[int, ...], idx_l
     return result
 
 
+def r_loop_kernels(Gamma2evR, Gamma2evR_prime_term, C3Gamma3, C3Gamma3f, fk, fp, fkminusp, r, x, full):
+    """F3K and G3K of the P13 (R-loop) integrand at external k, loop q = r k, angle x.
+
+    ``fk``/``fp``/``fkminusp`` are f/f0 at k, q and |k-q|; ``full`` selects the
+    per-triangle (fkpt_approximation=False) kernels over the fkPT large-scale limit.
+
+    The full kernels are checked against an independent Eulerian SPT solve with
+    scale-dependent mu (no screening): F3K and G3K agree to 3e-6 for LCDM and
+    Hu-Sawicki f(R), but only with the three ``full`` terms below plus
+    mg_jax.S3T in the D3 equation. They restore the transverse part of the
+    second-order displacement (~ f_k - f_p), which Aviles & Cervantes 2017
+    Eq. 84 and sMGPT's 3_P13type.wl drop -- so matching sMGPT does not check
+    these terms. The fkPT path is an approximation (G3K is ~10% from exact for
+    f(R) with any of these choices) and keeps its earlier sMGPT-matched form.
+    """
+    r2 = r * r; x2 = x * x
+    y2 = 1.0 + r2 - 2.0 * r * x
+    Gamma2fevR = Gamma2evR * ((fk if full else fkminusp) + fp) / 2.0 + Gamma2evR_prime_term / 2.0
+    G3K = (
+        C3Gamma3f / 2.0 + (2.0 * Gamma2fevR * x) / (7.0 * r) - (fk * x2) / (6.0 * r2)
+        + (fp if full else fk) * Gamma2evR * (1.0 - r * x) / (7.0 * y2)
+        - 1.0/7.0 * (fp * Gamma2evR + 2.0 * Gamma2fevR) * (1.0 - x2) / y2)
+    if full:
+        G3K = G3K - 2.0/3.0 * (fk - fp) * r2 * x2 * (1.0 - x2) / (y2 * (1.0 + r2 + 2.0 * r * x))
+    F3K = C3Gamma3 / 6.0 - x2 / (6.0 * r2) + (Gamma2evR * x * (1.0 - r * x)) / (7.0 * r * y2)
+    return F3K, G3K
+
+
 @partial(jit, static_argnums=(4, 5, 13, 21, 68))
 def _calculate_jax_core(
         Y: Array,
@@ -640,17 +668,7 @@ def _calculate_jax_core(
         Gamma2evR_prime_term = ApOverf0 * (1.0 - x2_r)
     else:
         Gamma2evR_prime_term = ApOverf0_fused_R
-    # Gamma2fevR: sMGPT's own formula (3_P13type.wl) is
-    # "gamma2evR*(fkminusp+fp)/(2f0) + gamma2evRprime/(2f0)" -- the growth
-    # rate at the OUTPUT leg of the underlying D2 solve (kminus, since that
-    # solve is called at x=-x_r,k=k_ext,p=q so its output mode is kminus) plus
-    # at the loop q. A from-scratch re-derivation against that source (cross
-    # -checked numerically against an independent Wolfram evaluation) found
-    # this used to read fk (external-k growth) instead of fkminusp_r -- a
-    # pre-existing bug predating this module's fkpt_approximation=False work,
-    # present in the fkPT-approximated path too (masked there since this is a
-    # small, near-constant LS correction).
-    Gamma2fevR = Gamma2evR * (fkminusp_r + fp_r) / 2.0 + Gamma2evR_prime_term / 2.0
+    full_R = A_fused_R is not None
     # C3Gamma3/C3Gamma3f: the scalar (fkPT) path reconstructs the LCDM-shaped
     # x-dependence by hand (the "(1-x^2)^2/y^2" factor), because CFD3/CFD3p
     # are single, x-independent large-scale-limit numbers -- that
@@ -680,19 +698,8 @@ def _calculate_jax_core(
         C3Gamma3f = 2.0 * 5.0/21.0 * CFD3p * (1.0 - x2_r) * (1.0 - x2_r) / y2_r
     else:
         C3Gamma3f = 5.0/21.0 * CFD3p_R
-    # NOTE: the middle term below uses fk (external-k growth), matching sMGPT's
-    # G3K term "1/3*C2*(fk/f0)*(k^2-kpx)/(k^2+p^2-2pkx)*gamma2evR" (3_P13type.wl)
-    # exactly -- a from-scratch re-derivation against that source found this used
-    # to read fp_r (loop-q growth) here, a pre-existing bug predating this
-    # module's fkpt_approximation=False work (present in the fkPT-approximated
-    # path too, just masked there because Gamma2evR/Gamma2fevR are small,
-    # near-constant LS corrections). The OTHER fp_r below (last term) is
-    # correct as-is -- sMGPT's own formula calls for fp (loop q) there.
-    G3K = (
-        C3Gamma3f / 2.0 + (2.0 * Gamma2fevR * x_r) / (7.0 * r_r) - (fk * x2_r) / (6.0 * r2_r)
-        + fk * Gamma2evR * (1.0 - r_r * x_r) / (7.0 * y2_r)
-        - 1.0/7.0 * (fp_r * Gamma2evR + 2.0 * Gamma2fevR) * (1.0 - x2_r) / y2_r)
-    F3K = C3Gamma3 / 6.0 - x2_r / (6.0 * r2_r) + (Gamma2evR * x_r * (1.0 - r_r * x_r)) / (7.0 * r_r * y2_r)
+    F3K, G3K = r_loop_kernels(Gamma2evR, Gamma2evR_prime_term, C3Gamma3, C3Gamma3f,
+                              fk, fp_r, fkminusp_r, r_r, x_r, full_R)
 
     P13dd_B = jnp.sum(wpsl_r * (6.0 * r2_r * F3K), axis=0)
     P13du_B = jnp.sum(wpsl_r * (3.0 * r2_r * G3K + 3.0 * r2_r * F3K * fk), axis=0)

@@ -1222,6 +1222,20 @@ class ModelDerivatives:
         #print(self.S3FLplus(eta, x, k, p, Dpk, Dpp, D2f))
         return self.S3FLplus(eta, x, k, p, Dpk, Dpp, D2f) + self.S3FLplus(eta, -x, k, p, Dpk, Dpp, D2mf)
 
+    def S3T(self, eta: float, x: float, k: float, p: float, Dpk: float, dDpk: float, Dpp: float, dDpp: float) -> float:
+        """D3 source from the transverse part of the second-order displacement.
+
+        For scale-dependent growth the second-order displacement has a curl part
+        proportional to f(k) - f(p), which Aviles & Cervantes 2017 Eq. 84 (and
+        csrc/sMGPT) drop. Vanishes for scale-independent growth, at p = k and at
+        x = 0. Mirrors ``mg_jax.S3T``.
+        """
+        r2 = (p / k) ** 2
+        x2 = x * x
+        pref = 4.0 * x2 * (1.0 - x2) / ((1.0 + r2) ** 2 - 4.0 * r2 * x2)
+        return pref * ((1.0 + r2) * dDpp * (Dpp * dDpk - Dpk * dDpp)
+                       + self.f1(eta) * r2 * (self.mu(eta, k) - self.mu(eta, p)) * Dpk * Dpp * Dpp)
+
     def firstOrder(self, x: float, y: Float64NDArray, k: Union[float, Float64NDArray]) -> Float64NDArray:
         """Compute ODE derivatives for first-order perturbation growth.
 
@@ -1309,7 +1323,8 @@ class ModelDerivatives:
         Notes
         -----
         Implements derivsThirdOrder from csrc/gsm_diffeqs.c.
-        Third-order source combines S3I, S3II, S3FL, and S3dI terms.
+        Third-order source combines S3I, S3II, S3FL, and S3dI terms, plus S3T
+        (transverse second-order displacement; not in csrc).
         """
         if self._use_numba_binning:
             return self._bnb.nb_thirdOrder(eta, np.asarray(y, dtype=np.float64), x, k, p, self._nb_P)
@@ -1330,6 +1345,7 @@ class ModelDerivatives:
                 + self.S3I(eta, x, k, p, Dpk, Dpp, D2f, D2mf)
                 + self.S3II(eta, x, k, p, Dpk, Dpp, D2f, D2mf)
                 + self.S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf)
+                + self.S3T(eta, x, k, p, Dpk, y[1], Dpp, y[3])
         ])
 
 class ODESolver:

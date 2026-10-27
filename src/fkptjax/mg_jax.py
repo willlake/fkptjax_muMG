@@ -699,6 +699,21 @@ def S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P):
             + S3FLplus(eta, -x, k, p, Dpk, Dpp, D2mf, P))
 
 
+def S3T(eta, x, k, p, Dpk, dDpk, Dpp, dDpp, P):
+    """D3 source from the transverse part of the second-order displacement.
+
+    For scale-dependent growth the second-order displacement has a curl part
+    proportional to f(k) - f(p), which Aviles & Cervantes 2017 Eq. 84 (and
+    sMGPT) drop by assuming it is longitudinal. Vanishes for scale-independent
+    growth, at p = k and at x = 0 (so the large-scale kernel constants are
+    unchanged).
+    """
+    r2 = (p / k) ** 2; x2 = x * x
+    pref = 4.0 * x2 * (1.0 - x2) / ((1.0 + r2) ** 2 - 4.0 * r2 * x2)
+    return pref * ((1.0 + r2) * dDpp * (Dpp * dDpk - Dpk * dDpp)
+                   + f1(eta, P) * r2 * (mu(eta, k, P) - mu(eta, p, P)) * Dpk * Dpp * Dpp)
+
+
 # ---- RHS functions ----
 
 def firstOrder(x, Y, k_arr, P):
@@ -731,5 +746,6 @@ def thirdOrder(eta, y, x, k, p, P):
         y[9], f1eta * mu(eta, k, P) * y[8] - f2eta * y[9]
         + S3I(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
         + S3II(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
-        + S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P),
+        + S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
+        + S3T(eta, x, k, p, Dpk, y[1], Dpp, y[3], P),
     ])

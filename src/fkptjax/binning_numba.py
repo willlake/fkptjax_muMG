@@ -216,6 +216,15 @@ if HAVE_NUMBA:
         return (_S3FLplus(eta, x, k, p, Dpk, Dpp, D2f, P)
                 + _S3FLplus(eta, -x, k, p, Dpk, Dpp, D2mf, P))
 
+    @njit
+    def _S3T(eta, x, k, p, Dpk, dDpk, Dpp, dDpp, P):
+        # Transverse second-order displacement source; mirrors mg_jax.S3T.
+        r2 = (p / k) ** 2
+        x2 = x * x
+        pref = 4.0 * x2 * (1.0 - x2) / ((1.0 + r2) ** 2 - 4.0 * r2 * x2)
+        return pref * ((1.0 + r2) * dDpp * (Dpp * dDpk - Dpk * dDpp)
+                       + _f1(eta, P) * r2 * (_mu_scalar(eta, k, P) - _mu_scalar(eta, p, P)) * Dpk * Dpp * Dpp)
+
     # ---- RHS functions (the dispatch targets) -------------------------
 
     @njit
@@ -267,7 +276,8 @@ if HAVE_NUMBA:
         out[9] = (f1eta * _mu_scalar(eta, k, P) * y[8] - f2eta * y[9]
                   + _S3I(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
                   + _S3II(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
-                  + _S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P))
+                  + _S3FL(eta, x, k, p, Dpk, Dpp, D2f, D2mf, P)
+                  + _S3T(eta, x, k, p, Dpk, y[1], Dpp, y[3], P))
         return out
 
     @njit

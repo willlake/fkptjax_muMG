@@ -382,9 +382,12 @@ def D3_fused_grid(x, k, p, P, xnow, xstop, f0, solver='wronskian',
     D2f = second_order_traj(kplusp_f, x_f)
     D2mf = second_order_traj(kpluspm_f, -x_f)
 
+    dDpk = _interp_over_eta(k_f, k_table, dy1_tab)
+    dDpp = _interp_over_eta(p_f, k_table, dy1_tab)
     src3 = (bj.S3I(eta_row, x_f[:, None], k_f[:, None], p_f[:, None], Dpk, Dpp, D2f, D2mf, P)
             + bj.S3II(eta_row, x_f[:, None], k_f[:, None], p_f[:, None], Dpk, Dpp, D2f, D2mf, P)
-            + bj.S3FL(eta_row, x_f[:, None], k_f[:, None], p_f[:, None], Dpk, Dpp, D2f, D2mf, P))
+            + bj.S3FL(eta_row, x_f[:, None], k_f[:, None], p_f[:, None], Dpk, Dpp, D2f, D2mf, P)
+            + bj.S3T(eta_row, x_f[:, None], k_f[:, None], p_f[:, None], Dpk, dDpk, Dpp, dDpp, P))
 
     y1_k = _interp_over_eta(k_f, k_table, y1_tab)
     dy1_k = _interp_over_eta(k_f, k_table, dy1_tab)
