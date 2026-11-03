@@ -174,6 +174,7 @@ def poles_from_tables(
     A_full: bool = False,
     use_TNS_model: bool = False,
     to_poles: Any = None,
+    bA: Any = None,
 ) -> Any:
     """Project an already-built FKPT table state to RSD multipoles.
 
@@ -181,6 +182,9 @@ def poles_from_tables(
     This is the legacy downstream-wrapper behaviour and is the safest path when
     the caller owns the exact quadrature convention.  If ``to_poles`` is not provided, fall back to the standalone
     fkptjax projector through ``tables_to_poles``.
+
+    ``bA`` is the anisotropic linear bias of :func:`fkptjax.rsd.tables_to_pkmu`
+    (tree level only; ``None``, the default, leaves the FOLPS call unchanged).
     """
     if to_poles is not None:
         pkmu = tables_to_pkmu(
@@ -194,6 +198,7 @@ def poles_from_tables(
             damping=damping,
             A_full=A_full,
             use_TNS_model=use_TNS_model,
+            bA=bA,
         )
         return to_poles(jac * pkmu)
 
@@ -212,6 +217,7 @@ def poles_from_tables(
         ells=tuple(ells),
         A_full=A_full,
         use_TNS_model=use_TNS_model,
+        bA=bA,
     )
 
 def _pipeline_poles(

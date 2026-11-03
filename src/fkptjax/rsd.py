@@ -209,6 +209,7 @@ def tables_to_pkmu(
     damping: Any = None,
     A_full: bool = False,
     use_TNS_model: bool = False,
+    bA: Any = None,
 ) -> Any:
     """Evaluate the FOLPS redshift-space ``P(k, mu)`` from FKPT tables.
 
@@ -229,6 +230,13 @@ def tables_to_pkmu(
     A_full, use_TNS_model
         Passed to ``folps.MatrixCalculator``.  The current FKPT layout uses
         ``A_full=False`` and ``use_TNS_model=False``.
+    bA
+        Anisotropic linear bias (orientation / selection bias), a scalar or a
+        pair ``(bA_a, bA_b)``: FOLPS' tree-level kernel becomes
+        ``b1 + f(k) mu^2 + bA (mu^2 - 1/3)``; the loops are unchanged.  ``None``
+        (default) does not pass it to FOLPS at all, so the call is the one
+        before the option existed (and works with a FOLPS that lacks it).
+        A traced argument, not a static one.
 
     Returns
     -------
@@ -243,6 +251,7 @@ def tables_to_pkmu(
 
     calc = folpsv2.RSDMultipolesPowerSpectrumCalculator(model="EFT")
     pars2 = calc.set_bias_scheme(pars=pars, bias_scheme=bias_scheme)
+    kw_bA = {} if bA is None else {"bA": bA}
     return calc.get_rsd_pkmu(
         kap,
         muap,
@@ -251,6 +260,7 @@ def tables_to_pkmu(
         table_all[ncols:],
         IR_resummation=IR_resummation,
         damping=damping,
+        **kw_bA,
     )
 
 
@@ -282,6 +292,7 @@ def tables_to_poles(
     ells: Sequence[int] = (0, 2, 4),
     A_full: bool = False,
     use_TNS_model: bool = False,
+    bA: Any = None,
 ) -> Any:
     """Evaluate and project the FOLPS RSD model to multipoles.
 
@@ -294,9 +305,9 @@ def tables_to_poles(
         pkmu = calc.get_rsd_pkmu(...)
         poles = to_poles(jac * pkmu)
 
-    Parameters are the same as :func:`tables_to_pkmu`, with the addition of
-    ``jac``, ``mu``, ``wmu`` and ``ells`` for AP Jacobian and multipole
-    projection.
+    Parameters are the same as :func:`tables_to_pkmu` (``bA`` included), with
+    the addition of ``jac``, ``mu``, ``wmu`` and ``ells`` for AP Jacobian and
+    multipole projection.
     """
     pkmu = tables_to_pkmu(
         kap,
@@ -309,5 +320,6 @@ def tables_to_poles(
         damping=damping,
         A_full=A_full,
         use_TNS_model=use_TNS_model,
+        bA=bA,
     )
     return project_to_poles(jac * pkmu, mu, wmu, ells=ells)
