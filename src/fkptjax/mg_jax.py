@@ -153,6 +153,12 @@ class MGConstants:
     ol: Any = 0.7
     w0: Any = -1.0
     wa: Any = 0.0
+    # Tabulated dark energy on an increasing eta = ln a grid: ln[rho_DE(a) / rho_DE(a=1)] and w_DE(a). When
+    # given (all three; None otherwise) they replace the w0wa scaling in _Ea2_de_scaling and friction
+    # (ode.ModelDerivatives has the same option, and the same interpolation: _de_table).
+    de_eta_grid: Any = None
+    de_lnrho_grid: Any = None
+    de_w_grid: Any = None
 
     # HS / f(R)
     fR0_HS: Any = 0.0
@@ -225,6 +231,14 @@ class MGConstants:
                 raise ValueError("kind='eft_de' needs the quasi-static source sampled on an eta grid: eftde_eta_grid, "
                                  "eftde_h1_grid, eftde_d0_grid, eftde_n3_grid and eftde_n5_grid "
                                  "(ode.ModelDerivatives.eftde_grids() builds them). For GR use kind='lcdm'.")
+        de_grids = (self.de_eta_grid, self.de_lnrho_grid, self.de_w_grid)
+        if any(grid is not None for grid in de_grids):
+            if any(grid is None for grid in de_grids):
+                raise ValueError("a tabulated dark energy needs de_eta_grid, de_lnrho_grid and de_w_grid together")
+            if self.kind in (HS, GROWTH_INDEX, GROWTH_INDEX_YUKAWA):
+                # their mu(a) is written with (w0, wa): it would mix two backgrounds
+                raise NotImplementedError(f"kind={self.kind!r} evaluates its mu(a) with the CPL (w0, wa) background: "
+                                          "it cannot be combined with a tabulated dark energy.")
         if self.nu_eta_grid is None:
             # No neutrino correction requested (or none available): a trivial 2x2 grid of
             # all-ones makes _mu_neutrino_jax return exactly 1.0 everywhere, a genuine no-op.
@@ -276,8 +290,13 @@ def pack_constants_jnp(om, ol, mu1=1.0, mu2=1.0, mu3=1.0, mu4=1.0,
                        eftde_d0_grid=None, eftde_n3_grid=None, eftde_n5_grid=None,
                        eftde_scale_dependent=True, eftde_k2_pivot=0.01,
                        gamma_0=0.54545, gamma_a=0.0, t_k=1000.0, d_s=0.0001,
-                       neutrino_correction=None):
+                       neutrino_correction=None,
+                       de_eta_grid=None, de_lnrho_grid=None, de_w_grid=None):
     """Build :class:`MGConstants`; numeric arguments may be JAX tracers.
+
+    ``de_eta_grid``, ``de_lnrho_grid``, ``de_w_grid``: an optional tabulated dark energy,
+    ``ln[rho_DE(a) / rho_DE(a=1)]`` and ``w_DE(a)`` on an increasing ``eta = ln a`` grid, which replaces
+    the CPL scaling of ``w0``, ``wa`` in the background (see :class:`MGConstants`).
 
     Signature is backwards-compatible with the binning-only version: the
     positional/keyword binning arguments are unchanged and ``kind`` defaults to
@@ -322,6 +341,7 @@ def pack_constants_jnp(om, ol, mu1=1.0, mu2=1.0, mu3=1.0, mu4=1.0,
         eftde_n5_grid=f64_opt(eftde_n5_grid),
         eftde_k2_pivot=f64(eftde_k2_pivot),
         gamma_0=f64(gamma_0), gamma_a=f64(gamma_a), t_k=f64(t_k), d_s=f64(d_s),
+        de_eta_grid=f64_opt(de_eta_grid), de_lnrho_grid=f64_opt(de_lnrho_grid), de_w_grid=f64_opt(de_w_grid),
         **nu_kwargs)
 
 
@@ -338,9 +358,24 @@ def _Ea2_de_scaling(eta, P):
     """
     a = jnp.exp(eta)
     ok0 = 1.0 - P.om - P.ol
-    de_scaling = a ** (-3.0 * (1.0 + P.w0 + P.wa)) * jnp.exp(3.0 * P.wa * (a - 1.0))
+    if P.de_eta_grid is not None:
+        # tabulated dark energy in place of the CPL scaling (a Python branch: None or not is structural)
+        de_scaling = jnp.exp(_de_table(eta, P)[0])
+    else:
+        de_scaling = a ** (-3.0 * (1.0 + P.w0 + P.wa)) * jnp.exp(3.0 * P.wa * (a - 1.0))
     Ea2 = P.om * a ** (-3.0) + ok0 * a ** (-2.0) + P.ol * de_scaling
     return Ea2, de_scaling
+
+
+def _de_table(eta, P):
+    """``(ln[rho_DE(a) / rho_DE(a=1)], w_DE(a))`` from the tabulated dark energy; mirrors
+    ``ode.ModelDerivatives._de_table``: linear in ``eta`` between the nodes; outside them ``w`` is held at
+    its end value and ``ln rho`` continues with the slope ``-3 (1 + w)`` that goes with it."""
+    grid, lnrho, w = P.de_eta_grid, P.de_lnrho_grid, P.de_w_grid
+    below = jnp.minimum(eta - grid[0], 0.0)
+    above = jnp.maximum(eta - grid[-1], 0.0)
+    return (jnp.interp(eta, grid, lnrho) - 3.0 * (1.0 + w[0]) * below - 3.0 * (1.0 + w[-1]) * above,
+            jnp.interp(eta, grid, w))
 
 
 def f1(eta, P):
@@ -361,7 +396,10 @@ def friction(eta, P):
     matter = P.om * a ** (-3.0)
     curvature = (1.0 - P.om - P.ol) * a ** (-2.0)
     dark_energy = P.ol * de_scaling
-    w_de = P.w0 + P.wa * (1.0 - a)
+    if P.de_eta_grid is not None:
+        w_de = _de_table(eta, P)[1]
+    else:
+        w_de = P.w0 + P.wa * (1.0 - a)
     return 2.0 - (
         1.5 * matter + curvature + 1.5 * (1.0 + w_de) * dark_energy
     ) / Ea2

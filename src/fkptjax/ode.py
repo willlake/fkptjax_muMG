@@ -132,6 +132,15 @@ class ModelDerivatives:
         eftde_d0_interp=None,     # callable: eta -> D0(eta)
         eftde_n3_interp=None,     # callable: eta -> N3(eta)
         eftde_n5_interp=None,     # callable: eta -> N5(eta)
+        # --- tabulated dark energy (2026-12-13): ln[rho_DE(a) / rho_DE(a=1)] and w_DE(a) on an increasing
+        # eta = ln a grid, for a background that is not CPL -- a theory whose scalar IS the dark energy, such
+        # as Softly Broken Shift Symmetric gravity (arXiv:2611.07035), whose w(a) no (w0, wa) reproduces to the
+        # accuracy of the growth (the best CPL fit leaves f wrong by up to 0.6%, LCDM by 5 to 44%). When given
+        # (all three), they replace the w0wa scaling in Ea2, f1 and friction; w0 and wa are then unused there.
+        # The grid has to cover the range of the ODEs, [xnow - 0.2, 0]; below it w is held at its first value.
+        de_eta_grid=None,         # array: eta nodes
+        de_lnrho_grid=None,       # array: ln[rho_DE / rho_DE(a=1)] at the nodes
+        de_w_grid=None,           # array: w_DE at the nodes
         # --- internal massive-neutrino source table
         # This is populated upstream when the single public option is enabled.
         # ``None`` means mu_nu=1.
@@ -179,6 +188,28 @@ class ModelDerivatives:
         # switches
         self.model = str(model)
         self.mg_variant = str(mg_variant)
+
+        # tabulated dark energy: None (CPL from w0, wa), or the three arrays
+        de_grids = (de_eta_grid, de_lnrho_grid, de_w_grid)
+        if all(grid is None for grid in de_grids):
+            self._de_eta = self._de_lnrho = self._de_w = None
+        elif any(grid is None for grid in de_grids):
+            raise ValueError("a tabulated dark energy needs de_eta_grid, de_lnrho_grid and de_w_grid together")
+        else:
+            self._de_eta, self._de_lnrho, self._de_w = (np.array(grid, dtype=float).ravel() for grid in de_grids)
+            if not (self._de_eta.size == self._de_lnrho.size == self._de_w.size >= 2):
+                raise ValueError("de_eta_grid, de_lnrho_grid and de_w_grid must have the same size, at least 2")
+            if not (np.all(np.diff(self._de_eta) > 0.0) and np.all(np.isfinite(self._de_lnrho)) and np.all(np.isfinite(self._de_w))):
+                raise ValueError("the tabulated dark energy must be finite, on a strictly increasing eta grid")
+            if self._de_eta[-1] < 0.0:
+                raise ValueError(f"the tabulated dark energy stops at eta = {self._de_eta[-1]:.4g}, before today (eta = 0)")
+            # models whose own mu(a) is written with (w0, wa) would mix two backgrounds
+            reads_cpl = (self.model.strip().upper() == "HS"
+                         or self.mg_variant.strip().lower() in ("growth_index", "growth_index_yukawa"))
+            if reads_cpl:
+                raise NotImplementedError(
+                    f"model={self.model!r}, mg_variant={self.mg_variant!r} evaluates its mu(a) with the CPL (w0, wa) "
+                    "background: it cannot be combined with a tabulated dark energy.")
 
         # HS / f(R)
         self.fR0_HS = float(fR0_HS)
@@ -250,7 +281,8 @@ class ModelDerivatives:
                     and str(self.model).upper() == "PHENOM"
                     and str(self.mg_variant).strip().lower() == "binning"):
                 is_flat_lcdm = (
-                    self.w0 == -1.0
+                    self._de_eta is None
+                    and self.w0 == -1.0
                     and self.wa == 0.0
                     and np.isclose(self.om + self.ol, 1.0, rtol=0.0, atol=1.0e-12)
                 )
@@ -811,9 +843,23 @@ class ModelDerivatives:
         w0 = getattr(self, "w0", -1.0)
         wa = getattr(self, "wa", 0.0)
         ok0 = 1.0 - self.om - self.ol
-        de_scaling = a**(-3.0 * (1.0 + w0 + wa)) * np.exp(3.0 * wa * (a - 1.0))
+        if getattr(self, "_de_eta", None) is not None:
+            # tabulated dark energy in place of the CPL scaling
+            de_scaling = np.exp(self._de_table(eta)[0])
+        else:
+            de_scaling = a**(-3.0 * (1.0 + w0 + wa)) * np.exp(3.0 * wa * (a - 1.0))
         Ea2 = self.om * a**(-3.0) + ok0 * a**(-2.0) + self.ol * de_scaling
         return Ea2, de_scaling
+
+    def _de_table(self, eta):
+        """``(ln[rho_DE(a) / rho_DE(a=1)], w_DE(a))`` from the tabulated dark energy: linear in ``eta`` between
+        the nodes; outside them ``w`` is held at its end value and ``ln rho`` continues with the slope
+        ``-3 (1 + w)`` that goes with it (the ODEs probe 0.2 below their start; nothing is used above 0)."""
+        grid, lnrho, w = self._de_eta, self._de_lnrho, self._de_w
+        below = np.minimum(eta - grid[0], 0.0)
+        above = np.maximum(eta - grid[-1], 0.0)
+        return (np.interp(eta, grid, lnrho) - 3.0 * (1.0 + w[0]) * below - 3.0 * (1.0 + w[-1]) * above,
+                np.interp(eta, grid, w))
 
     def f1(self, eta: Union[float, Float64NDArray]) -> Union[float, Float64NDArray]:
         """Compute the Poisson-source coefficient ``(3/2) Omega_m(eta)``.
@@ -843,13 +889,17 @@ class ModelDerivatives:
     def friction(
         self, eta: Union[float, Float64NDArray]
     ) -> Union[float, Float64NDArray]:
-        """Return ``2 + d ln H / d ln a`` for the matter+curvature+CPL background."""
+        """Return ``2 + d ln H / d ln a`` for the matter+curvature+dark energy background (CPL, or the
+        tabulated dark energy when one was given)."""
         a = np.exp(eta)
         Ea2, de_scaling = self._Ea2_de_scaling(eta)
         matter = self.om * np.power(a, -3.0)
         curvature = (1.0 - self.om - self.ol) * np.power(a, -2.0)
         dark_energy = self.ol * de_scaling
-        w_de = self.w0 + self.wa * (1.0 - a)
+        if getattr(self, "_de_eta", None) is not None:
+            w_de = self._de_table(eta)[1]
+        else:
+            w_de = self.w0 + self.wa * (1.0 - a)
         return 2.0 - (
             1.5 * matter + curvature + 1.5 * (1.0 + w_de) * dark_energy
         ) / Ea2

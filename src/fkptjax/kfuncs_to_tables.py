@@ -241,6 +241,9 @@ def Kfuncs_to_tables(
     eftde_d0_interp=None,
     eftde_n3_interp=None,
     eftde_n5_interp=None,
+    de_eta_grid=None,
+    de_lnrho_grid=None,
+    de_w_grid=None,
     rbao: float = 104.0,
     pmax_bao: float = 0.4,
     Np_bao: int = 100,
@@ -308,6 +311,14 @@ def Kfuncs_to_tables(
         itself does not know they changed if ``ingredients_fn`` was built once and reused --
         mirroring how ``mg_kernel_fn`` is passed fresh into ``full_shape.py``'s
         ``combine_bias_terms_spectrum3_poles`` on every call).
+    de_eta_grid, de_lnrho_grid, de_w_grid : array or None, default=None
+        A tabulated dark energy in place of the CPL one: ``ln[rho_DE(a) / rho_DE(a=1)]`` and
+        ``w_DE(a)`` on an increasing ``eta = ln a`` grid covering ``[xnow - 0.2, 0]``. For a theory
+        whose scalar is the dark energy and whose ``w(a)`` no ``(w0, wa)`` follows (Softly Broken
+        Shift Symmetric gravity, arXiv:2611.07035: with the best CPL fit ``f`` is wrong by up to
+        0.6%). All three or none; when given, ``w0`` and ``wa`` are not used by the background of
+        the growth and kernel ODEs (:class:`fkptjax.ode.ModelDerivatives`, :mod:`fkptjax.mg_jax`).
+        Not available with ``rescale_PS=True``, whose GR reference growth is flat LambdaCDM.
     w0, wa : float, default=-1.0, 0.0
         CPL dark-energy equation of state, ``w(a) = w0 + wa*(1-a)``. Sets the
         Friedmann background terms in the growth and kernel ODEs. Model-specific
@@ -371,6 +382,7 @@ def Kfuncs_to_tables(
             eftde_d0_interp=eftde_d0_interp,
             eftde_n3_interp=eftde_n3_interp,
             eftde_n5_interp=eftde_n5_interp,
+            de_eta_grid=de_eta_grid, de_lnrho_grid=de_lnrho_grid, de_w_grid=de_w_grid,
             neutrino_correction=neutrino_correction,
             # use_numba=bool(use_numba),
         )
@@ -428,6 +440,9 @@ def Kfuncs_to_tables(
 
         f0 = float(f0_jax)
 
+    if bool(rescale_PS) and de_eta_grid is not None:
+        raise NotImplementedError("rescale_PS=True rescales by (D_MG / D_GR)^2 with D_GR on a flat LambdaCDM background: "
+                                  "it is not available with a tabulated dark energy (de_eta_grid).")
     if bool(rescale_PS):
         derivs, solver = _get_derivs_solver()
         pk_ext, pk_now_ext = Rescaling_MG(
@@ -614,6 +629,7 @@ def Kfuncs_to_tables(
             w0=w0, wa=wa,
             gamma_0=gamma_0, gamma_a=gamma_a, t_k=t_k, d_s=d_s,
             neutrino_correction=neutrino_correction,
+            de_eta_grid=de_eta_grid, de_lnrho_grid=de_lnrho_grid, de_w_grid=de_w_grid,
             **eftde_kwargs)
         xstop = jnp.log(1.0 / (1.0 + jnp.asarray(z, dtype=jnp.float64)))
 
@@ -829,8 +845,12 @@ def Kfuncs_to_tables_jax(
     eftde_d0_grid=None, eftde_n3_grid=None, eftde_n5_grid=None,
     eftde_scale_dependent=True, eftde_k2_pivot=0.01,
     gamma_0=0.54545, gamma_a=0.0, t_k=1000.0, d_s=0.0001,
+    de_eta_grid=None, de_lnrho_grid=None, de_w_grid=None,
 ):
     """Fully jax-traceable (jit/vmap-able) ``Kfuncs_to_tables``.
+
+    ``de_eta_grid``, ``de_lnrho_grid``, ``de_w_grid``: an optional tabulated dark energy in place of
+    the CPL ``w0``, ``wa`` (see :func:`Kfuncs_to_tables`); the arrays may be traced.
 
     Supports every model :mod:`fkptjax.mg_jax` implements: ``LCDM``/``GR``,
     ``HS`` (Hu-Sawicki f(R)), ``NDGP``, ``HDKI`` with ``mg_variant`` in
@@ -966,7 +986,8 @@ def Kfuncs_to_tables_jax(
         eftde_eta_grid=eftde_eta_grid, eftde_h1_grid=eftde_h1_grid,
         eftde_d0_grid=eftde_d0_grid, eftde_n3_grid=eftde_n3_grid, eftde_n5_grid=eftde_n5_grid,
         eftde_scale_dependent=eftde_scale_dependent, eftde_k2_pivot=eftde_k2_pivot,
-        gamma_0=gamma_0, gamma_a=gamma_a, t_k=t_k, d_s=d_s)
+        gamma_0=gamma_0, gamma_a=gamma_a, t_k=t_k, d_s=d_s,
+        de_eta_grid=de_eta_grid, de_lnrho_grid=de_lnrho_grid, de_w_grid=de_w_grid)
     xstop = jnp.log(1.0 / (1.0 + jnp.asarray(z, dtype=jnp.float64)))
 
     # growth: either integrate the binned-mu ODE, or take f(k) from the caller.
