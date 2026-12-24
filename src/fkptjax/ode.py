@@ -132,6 +132,12 @@ class ModelDerivatives:
         eftde_d0_interp=None,     # callable: eta -> D0(eta)
         eftde_n3_interp=None,     # callable: eta -> N3(eta)
         eftde_n5_interp=None,     # callable: eta -> N5(eta)
+        # The branch of the EFT_DE source (2026-12-23). None: decided from the source itself (mu within 3% of its
+        # value at k = 0.1 h/Mpc over 0.01 to 0.3 h/Mpc -> the scale-independent pivot branch). True / False: forced.
+        # A model whose mu depends on k by construction, and vanishes continuously into GR, must force True: the
+        # automatic verdict switches branch at a finite strength (a Yukawa force of a_t0 = 0.06 at k_star = 0.05
+        # h/Mpc), which is a step of the theory inside the prior, next to GR.
+        eftde_scale_dependent=None,
         # --- tabulated dark energy (2026-12-13): ln[rho_DE(a) / rho_DE(a=1)] and w_DE(a) on an increasing
         # eta = ln a grid, for a background that is not CPL -- a theory whose scalar IS the dark energy, such
         # as Softly Broken Shift Symmetric gravity (arXiv:2611.07035), whose w(a) no (w0, wa) reproduces to the
@@ -322,6 +328,9 @@ class ModelDerivatives:
         # branch.  It describes the MG part only; a supplied neutrino_correction
         # still makes the effective Poisson source scale-dependent.
         self.is_EFTDE_scale_dependent = self._infer_is_EFTDE_scale_dependent()
+        if eftde_scale_dependent is not None and self._eftde_has_source() and str(self.model).strip().upper() == 'HDKI' \
+                and str(self.mg_variant).strip().lower() in ('eft_de', 'eftde'):
+            self.is_EFTDE_scale_dependent = bool(eftde_scale_dependent)
         self.is_MG_scale_dependent = self._infer_is_MG_scale_dependent()
         self.eftde_k_pole_max = self._infer_eftde_k_pole_max()
 

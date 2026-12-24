@@ -241,6 +241,8 @@ def Kfuncs_to_tables(
     eftde_d0_interp=None,
     eftde_n3_interp=None,
     eftde_n5_interp=None,
+    eftde_scale_dependent=None,
+    kernel_k_stride: int = 1,
     de_eta_grid=None,
     de_lnrho_grid=None,
     de_w_grid=None,
@@ -382,6 +384,7 @@ def Kfuncs_to_tables(
             eftde_d0_interp=eftde_d0_interp,
             eftde_n3_interp=eftde_n3_interp,
             eftde_n5_interp=eftde_n5_interp,
+            eftde_scale_dependent=eftde_scale_dependent,
             de_eta_grid=de_eta_grid, de_lnrho_grid=de_lnrho_grid, de_w_grid=de_w_grid,
             neutrino_correction=neutrino_correction,
             # use_numba=bool(use_numba),
@@ -651,6 +654,62 @@ def Kfuncs_to_tables(
              A_fused_R, ApOverf0_fused_R, CFD3_R, CFD3p_R) = ingredients_fn(
                 k_ext_q, q_loop_Q, kminus_Q, x_r, k_ext_q, q_loop_R,
                 jnp.asarray(f0, dtype=jnp.float64))
+        elif int(kernel_k_stride) > 1:
+            # The per-triangle kernels on every kernel_k_stride-th point of the external-k grid (and its last), then a
+            # cubic spline in ln k along that axis back to the whole grid (2026-12-23). Why: the full kernels are one
+            # ODE a point of the (q, x, k) quadrature, 10 x 299 x 480 at the production table grid, and that is 33 of
+            # the 35 s of a call; at a fixed quadrature node they are smooth in k (the model enters through mu at the
+            # three legs, which varies over a decade), while the 480 points are there for the BAO wiggles of the
+            # TABLES, which this does not touch. The loop integrals are still done on the whole grid.
+            # One place is not smooth: the Q loop integrates x up to min(1, k / 2q) (calculate_jax: mumax), so at a
+            # fixed node the angle, and with it every Q-loop kernel, has a kink in k at k = 2 q. A spline across it is
+            # off by 1e-2 in the cell of the kink (1e-4 of P_L in the loops of a strong model). Each row of q is
+            # therefore splined separately below and above its kink. The R loop has fixed limits: one spline.
+            from scipy.interpolate import CubicSpline as _CubicSpline
+            n_ext = int(np.size(np.asarray(k_ext_q)))
+            keep = np.unique(np.concatenate([np.arange(0, n_ext, int(kernel_k_stride)), [n_ext - 1]]))
+
+            def _coarse(array):
+                array = jnp.asarray(array)
+                return array[..., keep] if array.ndim and array.shape[-1] == n_ext else array
+
+            coarse = _mgk.I1udd1_and_P13_grid(
+                _coarse(k_ext_q), _coarse(q_loop_Q), _coarse(kminus_Q), _coarse(x_r), _coarse(k_ext_q), _coarse(q_loop_R),
+                P_mg, float(xnow), xstop, jnp.asarray(f0, dtype=jnp.float64), solver='rk4', n_steps=64)
+            lnk_all = np.log(np.asarray(k_ext_q, dtype=float))
+            lnk_keep = lnk_all[keep]
+            # the q of each row of the Q loop (the same at every k: q = r k is the fixed quadrature grid)
+            lnkink = np.log(2. * np.asarray(q_loop_Q, dtype=float).reshape(-1, n_ext)[:, 0])
+
+            def _spline(array):
+                return _CubicSpline(lnk_keep, array, axis=-1)(lnk_all)
+
+            def _spline_rows(array):
+                """A Q-loop array (x node, q row, 1, k): each q row splined below and above k = 2 q."""
+                array = np.asarray(array, dtype=float)
+                out = _spline(array)          # the whole axis first: what a side with too few points to spline keeps
+                for row, split in enumerate(lnkink):
+                    below_keep, below_all = lnk_keep < split, lnk_all < split
+                    if not below_all.any() or below_all.all():
+                        continue              # no kink inside the grid for this q
+                    target = out[:, row]      # a view: (x node, 1, k)
+                    for side_keep, side_all in ((below_keep, below_all), (~below_keep, ~below_all)):
+                        if side_keep.sum() >= 4:
+                            target[..., side_all] = _CubicSpline(lnk_keep[side_keep], array[:, row][..., side_keep], axis=-1)(lnk_all[side_all])
+                return out
+
+            interpolated = []
+            for index, array in enumerate(coarse):
+                if not (np.ndim(array) and np.shape(array)[-1] == keep.size):
+                    interpolated.append(array)
+                elif index < 12 and np.ndim(array) == 4 and np.shape(array)[1] == lnkink.size:
+                    interpolated.append(jnp.asarray(_spline_rows(array)))
+                else:
+                    interpolated.append(jnp.asarray(_spline(np.asarray(array, dtype=float))))
+            (A_Q, B_Q, ApOverf0_Q, BpOverf0_Q,
+             A_N, B_N, ApOverf0_N, BpOverf0_N,
+             A_RQ, B_RQ, ApOverf0_RQ, BpOverf0_RQ,
+             A_fused_R, ApOverf0_fused_R, CFD3_R, CFD3p_R) = interpolated
         else:
             (A_Q, B_Q, ApOverf0_Q, BpOverf0_Q,
              A_N, B_N, ApOverf0_N, BpOverf0_N,

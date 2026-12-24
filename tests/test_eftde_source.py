@@ -208,3 +208,25 @@ def test_eager_full_kernel_branch_hands_the_sampled_source_to_mg_jax(monkeypatch
     eta = received['eftde_eta_grid']
     assert np.allclose(received['eftde_h1_grid'], np.interp(eta, ETA, H1))
     assert np.allclose(received['eftde_n3_grid'], np.interp(eta, ETA, H3)) and np.all(received['eftde_d0_grid'] == 1.0)
+
+
+def test_scale_dependent_branch_can_be_forced():
+    """A weak k-dependent source (mu within 3% of its pivot value over 0.01 to 0.3 h/Mpc) takes the pivot branch by
+    itself; eftde_scale_dependent=True keeps mu(k) as it is, False forces the pivot, None leaves the verdict
+    (2026-12-23: a Yukawa force that reaches GR continuously would otherwise change branch inside its prior)."""
+    weak = dict(eftde_h1_interp=lambda eta: 1.0, eftde_d0_interp=lambda eta: 0.05**2,
+                eftde_n3_interp=lambda eta: 1.0, eftde_n5_interp=lambda eta: 1.02)        # mu - 1 = 0.02 k^2 / (k^2 + 0.05^2)
+    auto, forced, pivot = _derivs(**weak), _derivs(eftde_scale_dependent=True, **weak), _derivs(eftde_scale_dependent=False, **weak)
+    assert auto.is_EFTDE_scale_dependent is False and forced.is_EFTDE_scale_dependent is True and pivot.is_EFTDE_scale_dependent is False
+    exact = 1.0 + 0.02 * KS**2 / (KS**2 + 0.05**2)
+    at_pivot = 1.0 + 0.02 * 0.1**2 / (0.1**2 + 0.05**2)
+    assert np.allclose(forced.mu_mg(-0.5, KS), exact, rtol=1e-14, atol=0)
+    assert np.allclose(auto.mu_mg(-0.5, KS), at_pivot, rtol=1e-14, atol=0)
+    assert np.allclose(pivot.mu_mg(-0.5, KS), at_pivot, rtol=1e-14, atol=0)
+    grid = np.linspace(-4.2, 0.0, 16)
+    assert forced.eftde_grids(grid)['eftde_scale_dependent'] is True and auto.eftde_grids(grid)['eftde_scale_dependent'] is False
+    # a strong source is k-dependent by itself, and can still be pinned to the pivot
+    strong = dict(weak, eftde_n5_interp=lambda eta: 1.5)
+    assert _derivs(**strong).is_EFTDE_scale_dependent is True and _derivs(eftde_scale_dependent=False, **strong).is_EFTDE_scale_dependent is False
+    # the switch belongs to the EFT_DE source: another model ignores it
+    assert ModelDerivatives(om=OM, ol=1 - OM, model='HDKI', mg_variant='mu_OmDE', mu0=0.1, eftde_scale_dependent=True).is_EFTDE_scale_dependent is False
